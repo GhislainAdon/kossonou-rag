@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    ports:
+      - "3000:3000"
+    environment:
+      - DATABASE_URL=file:/app/db/custom.db
+      - JWT_SECRET=dev-secret-key
+      - NODE_ENV=development
+    volumes:
+      - .:/app
+      - /app/node_modules
+      - app-uploads:/app/uploads
+    networks:
+      - kossonou-dev
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: kossonou_rag
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-dev:/var/lib/postgresql/data
+    networks:
+      - kossonou-dev
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    networks:
+      - kossonou-dev
+
+volumes:
+  postgres-dev:
+  app-uploads:
+
+networks:
+  kossonou-dev:
+    driver: bridge
