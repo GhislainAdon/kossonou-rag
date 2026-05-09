@@ -203,3 +203,192 @@ Created comprehensive test suites (unit, integration, E2E) and extensive documen
 | Documents Extract | 11 | Buffer parsing, unicode, special chars |
 | Documents Detect | 5 | MIME mapping verification |
 | API Auth | 21 | Validation, response format, headers |
+
+---
+
+## Task ID: r3-r5 - Backend Security & Multi-Provider LLM Support
+
+### Date: 2025-01-15
+
+### Summary
+Implemented comprehensive backend security improvements (Zod validation on all API routes, RBAC workspace membership verification) and added multi-provider LLM support (OpenAI, Claude, Ollama, Z.AI built-in fallback). Also fixed conversation listing to include messageCount and updated seed data with LLM provider settings.
+
+---
+
+### Files Created (2 files)
+
+1. **`src/lib/validations.ts`** — Zod validation schemas for all API routes:
+   - `loginSchema`: email (valid, max 254) + password (min 6, max 128)
+   - `registerSchema`: email + name (min 1, max 100, trimmed) + password
+   - `chatMessageSchema`: message (min 1, max 10000) + optional conversationId/workspaceId
+   - `createConversationSchema`: optional title (max 200) + optional workspaceId
+   - `processDocumentSchema`: documentId (min 1)
+   - `updateSettingsSchema`: settings as Record<string, string> with value max 10000
+   - Exported TypeScript types via `z.infer<>`
+
+2. **`src/lib/llm.ts`** — Multi-provider LLM abstraction layer:
+   - `LLMConfig` interface: provider, apiUrl, apiKey, model, temperature, maxTokens
+   - `LLMMessage` interface: role + content
+   - `LLMResponse` interface: content, provider, model, usage (optional)
+   - `getLLMConfig()`: Reads settings from AppSettings table, supports openai/claude/ollama/zai
+   - `callOpenAI()`: OpenAI Chat Completions API with Bearer auth
+   - `callClaude()`: Anthropic Messages API with x-api-key + anthropic-version headers
+   - `callOllama()`: Local Ollama /api/chat endpoint (no auth needed)
+   - `callZAI()`: Built-in z-ai-web-dev-sdk fallback
+   - `callLLM()`: Main entry point — dispatches to configured provider, falls back to Z.AI on failure
+   - `getAvailableProviders()`: Returns list of all providers with configured status and available models
+
+---
+
+### Files Updated (8 files)
+
+3. **`src/app/api/auth/login/route.ts`** — Added Zod `loginSchema.safeParse(body)` validation, returns 400 with `fieldErrors` on failure. Removed manual `if (!email || !password)` check (now handled by Zod).
+
+4. **`src/app/api/auth/register/route.ts`** — Added Zod `registerSchema.safeParse(body)` validation. Removed manual email/name/password presence checks and password length check (all handled by Zod).
+
+5. **`src/app/api/chat/route.ts`** — Three major changes:
+   - **Zod validation**: Added `chatMessageSchema.safeParse(body)` validation
+   - **Removed duplicate user message**: Comment noting that frontend store sends optimistic messages, so backend no longer creates a duplicate user message record
+   - **Multi-provider LLM**: Replaced direct `ZAI.create()` call with `callLLM(messages)`, now uses token usage from LLM response when available
+   - **RBAC**: Added workspace membership check when `workspaceId` is provided (403 if not admin and not member)
+
+6. **`src/app/api/conversations/route.ts`** — Two changes:
+   - **GET**: Changed from `include: { messages: { take: 1 } }` to `include: { _count: { select: { messages: true } } }`, transforms response to include `messageCount` field
+   - **POST**: Added Zod `createConversationSchema.safeParse(body)` validation
+
+7. **`src/app/api/documents/route.ts`** — Added RBAC workspace membership verification:
+   - **GET**: After parsing workspaceId, fetches workspace with members filtered by userId. Returns 404 if workspace not found, 403 if user is not admin and not a workspace member.
+   - **POST**: Same membership check before allowing file upload.
+
+8. **`src/app/api/documents/[id]/route.ts`** — Added RBAC to both GET and DELETE:
+   - After finding the document, checks `workspaceMember` for `document.workspaceId + userId`. Returns 403 if user is not admin and not a workspace member.
+
+9. **`src/app/api/documents/[id]/process/route.ts`** — Added same RBAC workspace membership check before allowing document re-processing.
+
+10. **`src/app/api/admin/settings/route.ts`** — Added Zod `updateSettingsSchema.safeParse(body)` validation on PUT endpoint.
+
+11. **`seed.ts`** — Refactored seed script:
+    - Settings section now runs independently of admin user creation (uses `upsert` instead of `create`)
+    - Added 5 new LLM settings: `llm_provider` (zai), `ollama_api_url` (localhost:11434), `ollama_model` (llama3), `openai_model` (gpt-4o), `claude_model` (claude-sonnet-4-20250514)
+    - Total: 13 app settings
+
+### New API Route Created
+
+12. **`src/app/api/admin/llm/route.ts`** — Admin LLM management endpoint:
+    - **GET**: Returns list of all available providers with `id`, `name`, `models[]`, `configured` status. Admin-only (403 for non-admins).
+    - **POST**: Test endpoint — sends a message to the currently configured LLM provider and returns the response. Useful for admin testing. Admin-only.
+
+---
+
+### Security Improvements Summary
+| Area | Before | After |
+|---|---|---|
+| Login validation | Manual `if (!email)` | Zod schema with email format + length limits |
+| Register validation | Manual checks | Zod schema with all constraints |
+| Chat input validation | Manual `typeof` check | Zod schema (max 10000 chars) |
+| Document access | Any authenticated user | Workspace membership verified |
+| Document deletion | Any authenticated user | Workspace membership verified |
+| Document processing | Any authenticated user | Workspace membership verified |
+| Chat with workspace | No workspace check | Membership verified for workspace-scoped chats |
+| Settings update | Manual type check | Zod record validation |
+| Conversation create | No validation | Zod schema validation |
+
+### LLM Provider Architecture
+```
+callLLM(messages)
+  ├── getLLMConfig() → reads AppSettings table
+  ├── switch(provider):
+  │   ├── 'openai' → callOpenAI() → falls back to Z.AI on error
+  │   ├── 'claude' → callClaude() → falls back to Z.AI on error
+  │   ├── 'ollama' → callOllama() → falls back to Z.AI on error
+  │   └── 'zai'    → callZAI() (built-in SDK)
+  └── Returns LLMResponse { content, provider, model, usage }
+```
+
+### Lint Status
+✅ `bun run lint` passes with zero errors
+
+### Dev Server Status
+✅ Compiles successfully, all routes render without errors
+
+### Database
+✅ Schema unchanged (no migration needed)
+✅ Seed ran successfully — 13 app settings ensured
+
+---
+
+## Task ID: r1-r2-r6-r7 - Frontend Store & Component Fixes
+
+### Date: 2025-01-15
+
+### Summary
+Fixed critical frontend bugs in auth/chat stores, types, documents page, message bubble, and settings page. All changes align with the backend API contract (`{ success: boolean, data: any }` response format) and properly handle Authorization headers on every request.
+
+---
+
+### Files Updated (6 files)
+
+#### 1. **`src/store/auth-store.ts`** — Auth header helper + token validation fix
+   - Added `authHeaders()` helper function at the top that reads token from localStorage and adds `Authorization: Bearer <token>` header to all requests
+   - Updated `login()` to use `authHeaders()` and unwrap `json.data` for token/user
+   - Updated `register()` to use `authHeaders()` and unwrap `json.data`
+   - Updated `fetchUser()` to use `authHeaders()` and handle 401 responses (auto-logout)
+   - Fixed `checkAuth()`: Instead of blindly setting `isAuthenticated = true`, now calls `fetchUser()` to validate the token against the backend
+
+#### 2. **`src/store/chat-store.ts`** — Complete rewrite
+   - Added `authHeaders()` helper for all API calls
+   - `fetchConversations()`: Added auth headers, unwraps `json.data`, handles 401 with auto-logout
+   - `createConversation()`: Added auth headers, title defaults to "New Chat", unwraps `json.data`
+   - `selectConversation()`: Fixed endpoint from `/api/conversations/${id}/messages` to `/api/conversations/${id}`, unwraps `json.data` with nested `messages[]`, parses `JSON.parse(m.sources)` for source data, updates conversation messageCount in list
+   - `sendMessage()`: Fixed request body field from `content` to `message`, handles JSON response (not streaming), creates conversation with `content.slice(0, 80)`, workspaceId passed as `null` fallback
+   - `deleteConversation()`: Added missing auth headers on DELETE request
+   - All parameters updated: `workspaceId` now optional in both `sendMessage` and `createConversation`
+
+#### 3. **`src/types/index.ts`** — Interface alignment with backend
+   - `User`: Changed `avatarUrl?: string` → `avatar: string | null`, added `isActive: boolean`, `updatedAt?: string`
+   - `Conversation`: Changed `workspaceId: string` → `workspaceId: string | null`, added `workspace?: { id: string; name: string } | null`
+   - `Message`: Added `"system"` to role union type
+   - `Source`: Changed to match backend — `id`, `documentId`, `documentName?: string`, `relevanceScore`, `excerpt`, `content?: string`, `score?: number`
+   - `Document`: Complete rewrite — `filename`, `originalName`, `mimeType`, `size`, `status`, `content?`, `chunkCount`, `workspaceId`, `uploadedBy`, `uploader?`, `createdAt`, `updatedAt`, `errorMessage?`
+
+#### 4. **`src/components/admin/documents-page.tsx`** — Connected to real API (no mock data)
+   - Removed all mock data (`mockDocuments`, static `stats` array)
+   - Added real API integration with auth headers from `useAuthStore`
+   - `fetchDocuments()`: GET `/api/documents?workspaceId=<id>` → `json.data`
+   - `fetchStats()`: GET `/api/admin/stats` → falls back to computed stats from document list
+   - `uploadFile()`: Uses `XMLHttpRequest` for real upload progress tracking with `FormData` to POST `/api/documents`, sets `Authorization` header on XHR
+   - `handleDelete()`: DELETE `/api/documents/{id}` with auth headers, loading states
+   - `handleReindex()`: POST `/api/documents/{id}/process` with auth headers, optimistic status update to "processing"
+   - Auto-polling every 5 seconds when processing/pending documents exist
+   - No-workspace empty state
+   - Loading skeleton state
+   - Error message display in table for documents with `errorMessage`
+   - All document property references updated: `originalName || filename`, `mimeType`, `createdAt`
+
+#### 5. **`src/components/chat/message-bubble.tsx`** — CodeBlock dark mode fix
+   - Imported `useTheme` from `next-themes`
+   - Fixed `CodeBlock`: Changed `const [isDark] = useState(true)` → `const { resolvedTheme } = useTheme(); const isDark = resolvedTheme === "dark"`
+   - Removed useless `useMemo` wrapper (`processedContent`) — uses `content` directly throughout
+   - Removed unused `useMemo` import
+
+#### 6. **`src/components/admin/settings-page.tsx`** — AI Providers tab with real API integration
+   - Renamed "AI Models" tab to "AI Providers"
+   - Replaced static `AIModelsSettings` with fully interactive `AIProvidersSettings`:
+     - **Provider selector**: OpenAI, Claude (Anthropic), Ollama (Local) with icons
+     - **Dynamic fields**: API Key (hidden for Ollama), API URL (required for Ollama, optional for others), Model dropdown
+     - **Model lists per provider**: OpenAI (gpt-4o, gpt-4o-mini, gpt-4, gpt-4-turbo, gpt-3.5-turbo), Claude (3 Opus/Sonnet/Haiku), Ollama (llama3, mistral, codellama, phi3)
+     - **Temperature slider**: Range 0-2 with step 0.1, visual Precise/Balanced/Creative labels
+     - **Max Tokens input**: 256-8192 range
+   - **Save button**: PUTs to `/api/admin/settings` with all LLM config fields
+   - **Test button**: POSTs to `/api/admin/llm` with current config + test message, shows response in colored box (green for success, red for error)
+   - **Auto-fetch on mount**: GET `/api/admin/settings` → pre-populates form fields
+   - Added `Skeleton` import for loading state
+   - Each provider change auto-selects first model and clears API key for Ollama
+
+---
+
+### Lint Status
+✅ `bun run lint` passes with zero errors
+
+### Dev Server Status
+✅ Compiles successfully, all routes render without errors

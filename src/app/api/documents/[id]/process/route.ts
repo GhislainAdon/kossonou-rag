@@ -23,6 +23,16 @@ export async function POST(
       return NextResponse.json({ success: false, error: 'Document not found' }, { status: 404 });
     }
 
+    // Check workspace membership
+    if (user.role !== 'admin') {
+      const member = await db.workspaceMember.findFirst({
+        where: { workspaceId: document.workspaceId, userId: user.id },
+      });
+      if (!member) {
+        return NextResponse.json({ success: false, error: 'Access denied' }, { status: 403 });
+      }
+    }
+
     // Trigger indexing
     const result = await indexDocument(id);
 

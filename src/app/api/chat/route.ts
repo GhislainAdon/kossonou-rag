@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthUser } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { semanticSearch, buildPrompt } from '@/lib/rag';
-import ZAI from 'z-ai-web-dev-sdk';
+import { callLLM } from '@/lib/llm';
+import { chatMessageSchema } from '@/lib/validations';
 
 export async function POST(request: NextRequest) {
   try {
@@ -12,10 +13,26 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { conversationId, message, workspaceId } = body;
 
-    if (!message || typeof message !== 'string') {
-      return NextResponse.json({ success: false, error: 'Message is required' }, { status: 400 });
+    // Validate with Zod
+    const parsed = chatMessageSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
+    }
+
+    const { conversationId, message, workspaceId } = parsed.data;
+
+    // Verify workspace membership if workspaceId is provided
+    if (workspaceId && user.role !== 'admin') {
+      const member = await db.workspaceMember.findFirst({
+        where: { workspaceId, userId: user.id },
+      });
+      if (!member) {
+        return NextResponse.json({ success: false, error: 'Access denied to workspace' }, { status: 403 });
+      }
     }
 
     // Get or create conversation
@@ -38,14 +55,8 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Store user message
-    await db.message.create({
-      data: {
-        conversationId: conversation.id,
-        role: 'user',
-        content: message,
-      },
-    });
+    // Note: The frontend store sends optimistic user messages, so we do NOT create
+    // another user message here to avoid duplicates.
 
     // Get workspace context if available
     let context: string[] = [];
@@ -79,18 +90,12 @@ export async function POST(request: NextRequest) {
       })),
     ];
 
-    // Call AI SDK
-    const zai = await ZAI.create();
-    const completion = await zai.chat.completions.create({
-      messages,
-      temperature: 0.3,
-      max_tokens: 2048,
-    });
-
-    const assistantMessage = completion.choices?.[0]?.message?.content || 'I apologize, but I could not generate a response.';
-
-    // Estimate token count (rough estimate: 1 token ≈ 4 chars)
-    const tokenCount = Math.ceil(assistantMessage.length / 4);
+    // Call LLM via multi-provider abstraction
+    const llmResponse = await callLLM(messages);
+    const assistantMessage = llmResponse.content || 'I apologize, but I could not generate a response.';
+    const tokenCount = llmResponse.usage
+      ? llmResponse.usage.promptTokens + llmResponse.usage.completionTokens
+      : Math.ceil(assistantMessage.length / 4);
 
     // Store assistant message
     await db.message.create({

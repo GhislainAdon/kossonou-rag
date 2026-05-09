@@ -1,26 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { hashPassword, createToken } from '@/lib/auth';
+import { registerSchema } from '@/lib/validations';
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { email, name, password } = body;
 
-    if (!email || !name || !password) {
+    // Validate with Zod
+    const parsed = registerSchema.safeParse(body);
+    if (!parsed.success) {
       return NextResponse.json(
-        { success: false, error: 'Email, name, and password are required' },
+        { success: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors },
         { status: 400 }
       );
     }
 
-    if (password.length < 6) {
-      return NextResponse.json(
-        { success: false, error: 'Password must be at least 6 characters' },
-        { status: 400 }
-      );
-    }
-
+    const { email, name, password } = parsed.data;
     const normalizedEmail = email.toLowerCase().trim();
 
     // Check if user already exists

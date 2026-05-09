@@ -1,6 +1,13 @@
 import { create } from "zustand";
 import type { User } from "@/types";
 
+function authHeaders(): Record<string, string> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return headers;
+}
+
 interface AuthState {
   user: User | null;
   token: string | null;
@@ -15,7 +22,7 @@ interface AuthState {
   clearError: () => void;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   token: typeof window !== "undefined" ? localStorage.getItem("token") : null,
   isAuthenticated: false,
@@ -27,15 +34,19 @@ export const useAuthStore = create<AuthState>((set) => ({
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(),
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Login failed");
-      localStorage.setItem("token", data.token);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Login failed");
+      // API returns { success: true, data: { token, user } }
+      const responseData = json.data || json;
+      const token = responseData.token;
+      const user = responseData.user;
+      if (token) localStorage.setItem("token", token);
       set({
-        user: data.user,
-        token: data.token,
+        user,
+        token,
         isAuthenticated: true,
         isLoading: false,
       });
@@ -53,15 +64,19 @@ export const useAuthStore = create<AuthState>((set) => ({
     try {
       const res = await fetch("/api/auth/register", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(),
         body: JSON.stringify({ name, email, password }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Registration failed");
-      localStorage.setItem("token", data.token);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Registration failed");
+      // API returns { success: true, data: { token, user } }
+      const responseData = json.data || json;
+      const token = responseData.token;
+      const user = responseData.user;
+      if (token) localStorage.setItem("token", token);
       set({
-        user: data.user,
-        token: data.token,
+        user,
+        token,
         isAuthenticated: true,
         isLoading: false,
       });
@@ -90,11 +105,23 @@ export const useAuthStore = create<AuthState>((set) => ({
     set({ isLoading: true });
     try {
       const res = await fetch("/api/auth/me", {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: authHeaders(),
       });
+      if (res.status === 401) {
+        localStorage.removeItem("token");
+        set({
+          user: null,
+          token: null,
+          isAuthenticated: false,
+          isLoading: false,
+        });
+        return;
+      }
       if (!res.ok) throw new Error("Failed to fetch user");
-      const data = await res.json();
-      set({ user: data.user, isAuthenticated: true, isLoading: false });
+      const json = await res.json();
+      // API returns { success: true, data: user }
+      const user = json.data || json.user || json;
+      set({ user, isAuthenticated: true, isLoading: false });
     } catch {
       localStorage.removeItem("token");
       set({
@@ -109,7 +136,9 @@ export const useAuthStore = create<AuthState>((set) => ({
   checkAuth: () => {
     const token = localStorage.getItem("token");
     if (token) {
-      set({ token, isAuthenticated: true });
+      set({ token });
+      // Validate the token by fetching user data instead of blindly setting isAuthenticated
+      get().fetchUser();
     }
   },
 

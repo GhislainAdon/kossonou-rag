@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useRef, useEffect, useState, useCallback, useMemo } from "react";
+import React, { useRef, useEffect, useState, useCallback } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { motion } from "framer-motion";
 import { Copy, Check, FileText } from "lucide-react";
+import { useTheme } from "next-themes";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -58,7 +59,8 @@ function CodeBlock({
   language: string;
   code: string;
 }) {
-  const [isDark] = useState(true);
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
 
   return (
     <div className="group/code relative my-3 rounded-lg overflow-hidden border bg-muted/30">
@@ -99,11 +101,6 @@ export function MessageBubble({
 }: MessageBubbleProps) {
   const isUser = message.role === "user";
   const content = isStreaming ? streamingContent : message.content;
-
-  const processedContent = useMemo(() => {
-    if (!content) return "";
-    return content;
-  }, [content]);
 
   const formatTime = (dateStr: string) => {
     const date = new Date(dateStr);
@@ -166,7 +163,7 @@ export function MessageBubble({
         >
           {isUser ? (
             <p className="text-sm leading-relaxed whitespace-pre-wrap">
-              {processedContent}
+              {content}
             </p>
           ) : (
             <div className="prose prose-sm dark:prose-invert max-w-none prose-p:leading-relaxed prose-pre:p-0 prose-pre:bg-transparent prose-headings:font-semibold prose-code:text-xs prose-code:before:content-none prose-code:after:content-none">
@@ -209,7 +206,7 @@ export function MessageBubble({
                   },
                 }}
               >
-                {processedContent}
+                {content}
               </ReactMarkdown>
             </div>
           )}

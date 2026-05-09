@@ -1,6 +1,13 @@
 import { create } from "zustand";
 import type { Conversation, Message, Source } from "@/types";
 
+function authHeaders(): Record<string, string> {
+  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return headers;
+}
+
 interface ChatState {
   conversations: Conversation[];
   currentConversation: Conversation | null;
@@ -10,9 +17,9 @@ interface ChatState {
   streamingContent: string;
   sources: Source[];
   fetchConversations: () => Promise<void>;
-  createConversation: (title: string) => Promise<Conversation>;
+  createConversation: (title?: string) => Promise<Conversation>;
   selectConversation: (id: string) => Promise<void>;
-  sendMessage: (content: string, workspaceId: string) => Promise<void>;
+  sendMessage: (content: string, workspaceId?: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
   setStreamingContent: (content: string) => void;
   clearMessages: () => void;
@@ -30,24 +37,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
   fetchConversations: async () => {
     set({ isLoading: true });
     try {
-      const res = await fetch("/api/conversations");
+      const res = await fetch("/api/conversations", {
+        headers: authHeaders(),
+      });
+      if (res.status === 401) {
+        // Token expired - trigger logout
+        if (typeof window !== "undefined") localStorage.removeItem("token");
+        set({ isLoading: false, conversations: [], currentConversation: null, messages: [] });
+        return;
+      }
       if (!res.ok) throw new Error("Failed to fetch conversations");
-      const data = await res.json();
-      set({ conversations: data.conversations || [], isLoading: false });
+      const json = await res.json();
+      // API returns { success: true, data: [...] }
+      const data = json.data || [];
+      set({ conversations: data, isLoading: false });
     } catch {
       set({ isLoading: false });
     }
   },
 
-  createConversation: async (title: string) => {
+  createConversation: async (title?: string) => {
     const res = await fetch("/api/conversations", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title }),
+      headers: authHeaders(),
+      body: JSON.stringify({ title: title || "New Chat" }),
     });
     if (!res.ok) throw new Error("Failed to create conversation");
-    const data = await res.json();
-    const conversation = data.conversation;
+    const json = await res.json();
+    const conversation = json.data; // API returns { success: true, data: conversation }
     set((state) => ({
       conversations: [conversation, ...state.conversations],
       currentConversation: conversation,
@@ -60,32 +77,47 @@ export const useChatStore = create<ChatState>((set, get) => ({
   selectConversation: async (id: string) => {
     set({ isLoading: true });
     try {
-      const res = await fetch(`/api/conversations/${id}/messages`);
+      // Use the correct endpoint: /api/conversations/{id}
+      const res = await fetch(`/api/conversations/${id}`, {
+        headers: authHeaders(),
+      });
       if (!res.ok) throw new Error("Failed to fetch messages");
-      const data = await res.json();
-      const conversation = get().conversations.find((c) => c.id === id) || null;
-      set({
-        messages: data.messages || [],
+      const json = await res.json();
+      const conversation = json.data; // { success: true, data: { ...conversation, messages: [...] } }
+      const messages: Message[] = (conversation.messages || []).map((m: any) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        sources: m.sources ? JSON.parse(m.sources) : undefined,
+        createdAt: m.createdAt,
+      }));
+      // Update conversation in list
+      set((state) => ({
+        messages,
         currentConversation: conversation,
         sources: [],
         isLoading: false,
-      });
+        conversations: state.conversations.map(c =>
+          c.id === id ? { ...c, messageCount: messages.length } : c
+        ),
+      }));
     } catch {
       set({ isLoading: false });
     }
   },
 
-  sendMessage: async (content: string, workspaceId: string) => {
+  sendMessage: async (content: string, workspaceId?: string) => {
     const { currentConversation, createConversation } = get();
-    let conversationId = currentConversation?.id;
+    let convId = currentConversation?.id;
 
-    if (!conversationId) {
-      const conv = await createConversation(content.slice(0, 50));
-      conversationId = conv.id;
+    if (!convId) {
+      const conv = await createConversation(content.slice(0, 80));
+      convId = conv.id;
     }
 
+    // Add optimistic user message
     const userMessage: Message = {
-      id: `temp-${Date.now()}`,
+      id: `temp-user-${Date.now()}`,
       role: "user",
       content,
       createdAt: new Date().toISOString(),
@@ -101,50 +133,45 @@ export const useChatStore = create<ChatState>((set, get) => ({
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(),
         body: JSON.stringify({
-          content,
-          conversationId,
-          workspaceId,
+          message: content,  // IMPORTANT: field is "message", not "content"
+          conversationId: convId,
+          workspaceId: workspaceId || null,
         }),
       });
 
       if (!res.ok) throw new Error("Failed to send message");
 
-      const reader = res.body?.getReader();
-      const decoder = new TextDecoder();
-      let fullContent = "";
-      let responseSources: Source[] = [];
-
-      if (reader) {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const chunk = decoder.decode(value, { stream: true });
-          try {
-            const parsed = JSON.parse(chunk);
-            if (parsed.type === "content") {
-              fullContent += parsed.content;
-              set({ streamingContent: fullContent });
-            } else if (parsed.type === "sources") {
-              responseSources = parsed.sources;
-            } else if (parsed.type === "done") {
-              break;
-            }
-          } catch {
-            fullContent += chunk;
-            set({ streamingContent: fullContent });
-          }
-        }
-      }
+      // API returns JSON (not a stream)
+      const json = await res.json();
+      const responseData = json.data;
+      const assistantContent = responseData?.message?.content || "No response generated.";
+      const responseSources = responseData?.message?.sources || [];
 
       const assistantMessage: Message = {
-        id: `resp-${Date.now()}`,
+        id: responseData?.message?.id || `resp-${Date.now()}`,
         role: "assistant",
-        content: fullContent,
+        content: assistantContent,
         sources: responseSources,
         createdAt: new Date().toISOString(),
       };
+
+      // Update conversation in list (it might have been created)
+      if (responseData.conversationId && !get().currentConversation) {
+        const newConv: Conversation = {
+          id: responseData.conversationId,
+          title: content.slice(0, 80),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          workspaceId: workspaceId || null,
+          messageCount: 2,
+        };
+        set((state) => ({
+          conversations: [newConv, ...state.conversations.filter(c => c.id !== newConv.id)],
+          currentConversation: newConv,
+        }));
+      }
 
       set((state) => ({
         messages: [...state.messages, assistantMessage],
@@ -169,18 +196,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   deleteConversation: async (id: string) => {
     try {
-      await fetch(`/api/conversations/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/conversations/${id}`, {
+        method: "DELETE",
+        headers: authHeaders(), // IMPORTANT: was missing auth header
+      });
+      if (!res.ok) throw new Error("Failed to delete");
       set((state) => ({
         conversations: state.conversations.filter((c) => c.id !== id),
         currentConversation:
-          state.currentConversation?.id === id
-            ? null
-            : state.currentConversation,
+          state.currentConversation?.id === id ? null : state.currentConversation,
         messages:
           state.currentConversation?.id === id ? [] : state.messages,
       }));
     } catch {
-      // silently fail
+      // silent fail
     }
   },
 

@@ -31,6 +31,16 @@ export async function GET(
       return NextResponse.json({ success: false, error: 'Document not found' }, { status: 404 });
     }
 
+    // Check workspace membership
+    if (user.role !== 'admin') {
+      const member = await db.workspaceMember.findFirst({
+        where: { workspaceId: document.workspaceId, userId: user.id },
+      });
+      if (!member) {
+        return NextResponse.json({ success: false, error: 'Access denied' }, { status: 403 });
+      }
+    }
+
     return NextResponse.json({
       success: true,
       data: document,
@@ -59,6 +69,16 @@ export async function DELETE(
 
     if (!document) {
       return NextResponse.json({ success: false, error: 'Document not found' }, { status: 404 });
+    }
+
+    // Check workspace membership
+    if (user.role !== 'admin') {
+      const member = await db.workspaceMember.findFirst({
+        where: { workspaceId: document.workspaceId, userId: user.id },
+      });
+      if (!member) {
+        return NextResponse.json({ success: false, error: 'Access denied' }, { status: 403 });
+      }
     }
 
     // Delete chunks (cascade should handle this, but let's be explicit)

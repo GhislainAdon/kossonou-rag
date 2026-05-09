@@ -3,8 +3,10 @@ export interface User {
   name: string;
   email: string;
   role: "admin" | "user";
-  avatarUrl?: string;
+  avatar: string | null;  // FIX: was avatarUrl
+  isActive: boolean;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Conversation {
@@ -12,13 +14,14 @@ export interface Conversation {
   title: string;
   createdAt: string;
   updatedAt: string;
-  workspaceId: string;
+  workspaceId: string | null;  // FIX: can be null
+  workspace?: { id: string; name: string } | null;
   messageCount: number;
 }
 
 export interface Message {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   content: string;
   sources?: Source[];
   createdAt: string;
@@ -26,20 +29,29 @@ export interface Message {
 
 export interface Source {
   id: string;
-  documentName: string;
+  documentId: string;
+  documentName?: string;
   relevanceScore: number;
   excerpt: string;
-  pageNumber?: number;
+  content?: string;
+  score?: number;
 }
 
 export interface Document {
   id: string;
-  name: string;
-  type: string;
+  filename: string;
+  originalName: string;
+  mimeType: string;
   size: number;
   status: "pending" | "processing" | "indexed" | "error";
-  uploadedAt: string;
+  content?: string;
+  chunkCount: number;
   workspaceId: string;
+  uploadedBy: string;
+  uploader?: { id: string; name: string; email: string };
+  createdAt: string;
+  updatedAt: string;
+  errorMessage?: string | null;
 }
 
 export interface Workspace {

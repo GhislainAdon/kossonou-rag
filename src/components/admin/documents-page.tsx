@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useDropzone } from "react-dropzone";
 import {
@@ -8,7 +8,6 @@ import {
   FileText,
   FileSpreadsheet,
   FileType,
-  X,
   CheckCircle,
   AlertCircle,
   Loader2,
@@ -17,6 +16,7 @@ import {
   RefreshCw,
   Eye,
   MoreHorizontal,
+  Inbox,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,9 +26,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
 import {
   Table,
@@ -52,71 +49,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { useAuthStore } from "@/store/auth-store";
+import { useAppStore } from "@/store/app-store";
 import type { Document } from "@/types";
 
-const mockDocuments: Document[] = [
-  {
-    id: "doc-1",
-    name: "Project Requirements v2.pdf",
-    type: "pdf",
-    size: 2457600,
-    status: "indexed",
-    uploadedAt: "2025-01-15T10:30:00Z",
-    workspaceId: "ws-1",
-  },
-  {
-    id: "doc-2",
-    name: "API Documentation.docx",
-    type: "docx",
-    size: 1843200,
-    status: "indexed",
-    uploadedAt: "2025-01-14T14:20:00Z",
-    workspaceId: "ws-1",
-  },
-  {
-    id: "doc-3",
-    name: "Financial Report Q4.xlsx",
-    type: "xlsx",
-    size: 5242880,
-    status: "processing",
-    uploadedAt: "2025-01-15T16:45:00Z",
-    workspaceId: "ws-1",
-  },
-  {
-    id: "doc-4",
-    name: "Meeting Notes.md",
-    type: "md",
-    size: 45056,
-    status: "indexed",
-    uploadedAt: "2025-01-13T09:15:00Z",
-    workspaceId: "ws-2",
-  },
-  {
-    id: "doc-5",
-    name: "User Research Data.pdf",
-    type: "pdf",
-    size: 8388608,
-    status: "pending",
-    uploadedAt: "2025-01-15T17:00:00Z",
-    workspaceId: "ws-1",
-  },
-  {
-    id: "doc-6",
-    name: "Technical Architecture.txt",
-    type: "txt",
-    size: 32768,
-    status: "error",
-    uploadedAt: "2025-01-12T11:30:00Z",
-    workspaceId: "ws-2",
-  },
-];
-
-const stats = [
-  { label: "Total Documents", value: "156", icon: FileText, change: "+12 this week" },
-  { label: "Indexed", value: "142", icon: CheckCircle, change: "91% success rate" },
-  { label: "Processing", value: "8", icon: Loader2, change: "Est. 5 min left" },
-  { label: "Errors", value: "6", icon: AlertCircle, change: "2 need attention" },
-];
+interface DocStats {
+  totalDocuments: number;
+  indexedDocuments: number;
+  processingDocuments: number;
+  errorDocuments: number;
+}
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -167,124 +109,319 @@ function getStatusBadge(status: Document["status"]) {
   );
 }
 
-function getFileIcon(type: string) {
-  switch (type) {
-    case "pdf":
-      return <FileType className="h-4 w-4 text-red-500" />;
-    case "docx":
-      return <FileText className="h-4 w-4 text-blue-500" />;
-    case "xlsx":
-      return <FileSpreadsheet className="h-4 w-4 text-emerald-500" />;
-    case "md":
-    case "txt":
-      return <FileText className="h-4 w-4 text-gray-500" />;
-    default:
-      return <FileText className="h-4 w-4" />;
-  }
+function getFileIcon(mimeType: string) {
+  if (mimeType.includes("pdf")) return <FileType className="h-4 w-4 text-red-500" />;
+  if (mimeType.includes("word") || mimeType.includes("document")) return <FileText className="h-4 w-4 text-blue-500" />;
+  if (mimeType.includes("sheet") || mimeType.includes("excel")) return <FileSpreadsheet className="h-4 w-4 text-emerald-500" />;
+  return <FileText className="h-4 w-4 text-gray-500" />;
+}
+
+function getFileExtension(mimeType: string) {
+  if (mimeType.includes("pdf")) return "pdf";
+  if (mimeType.includes("word") || mimeType.includes("document")) return "docx";
+  if (mimeType.includes("sheet") || mimeType.includes("excel")) return "xlsx";
+  if (mimeType.includes("text/plain")) return "txt";
+  if (mimeType.includes("markdown")) return "md";
+  return mimeType.split("/").pop() || "file";
 }
 
 export function DocumentsPage() {
-  const [documents, setDocuments] = useState<Document[]>(mockDocuments);
+  const [documents, setDocuments] = useState<Document[]>([]);
+  const [stats, setStats] = useState<DocStats | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [uploadProgress, setUploadProgress] = useState<Record<string, number>>(
-    {}
-  );
+  const [uploadProgress, setUploadProgress] = useState<Record<string, number>>({});
   const [isUploading, setIsUploading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [reindexingId, setReindexingId] = useState<string | null>(null);
+  const { token } = useAuthStore();
+  const { currentWorkspaceId } = useAppStore();
   const { toast } = useToast();
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const filteredDocuments = documents.filter((doc) => {
-    const matchesSearch = doc.name
-      .toLowerCase()
-      .includes(searchQuery.toLowerCase());
-    const matchesStatus =
-      statusFilter === "all" || doc.status === statusFilter;
-    return matchesSearch && matchesStatus;
+  const authHeaders = () => ({
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
   });
 
-  const onDrop = useCallback(
-    (acceptedFiles: File[]) => {
-      setIsUploading(true);
-      acceptedFiles.forEach((file) => {
+  // Fetch documents
+  const fetchDocuments = useCallback(async () => {
+    if (!currentWorkspaceId) return;
+    try {
+      const res = await fetch(`/api/documents?workspaceId=${currentWorkspaceId}`, {
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error("Failed to fetch");
+      const json = await res.json();
+      setDocuments(json.data || []);
+    } catch {
+      toast({ title: "Error loading documents", variant: "destructive" });
+    } finally {
+      setIsLoading(false);
+    }
+  }, [currentWorkspaceId, token, toast]);
+
+  // Fetch stats (admin only)
+  const fetchStats = useCallback(async () => {
+    if (!currentWorkspaceId) return;
+    try {
+      const res = await fetch(`/api/admin/stats?workspaceId=${currentWorkspaceId}`, {
+        headers: authHeaders(),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const data = json.data || json;
+        setStats({
+          totalDocuments: data.totalDocuments ?? data.totalDocs ?? 0,
+          indexedDocuments: data.indexedDocuments ?? data.indexedDocs ?? 0,
+          processingDocuments: data.processingDocuments ?? data.processingDocs ?? 0,
+          errorDocuments: data.errorDocuments ?? data.errorDocs ?? 0,
+        });
+      }
+    } catch {
+      // Stats are non-critical, silently fail
+    }
+  }, [currentWorkspaceId, token]);
+
+  // Initial fetch
+  useEffect(() => {
+    if (!currentWorkspaceId) {
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    fetchDocuments();
+    fetchStats();
+  }, [currentWorkspaceId, fetchDocuments, fetchStats]);
+
+  // Poll for processing documents every 5 seconds
+  useEffect(() => {
+    const hasProcessing = documents.some((d) => d.status === "processing" || d.status === "pending");
+    if (hasProcessing) {
+      if (!pollingRef.current) {
+        pollingRef.current = setInterval(() => {
+          fetchDocuments();
+          fetchStats();
+        }, 5000);
+      }
+    } else {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+    }
+    return () => {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+    };
+  }, [documents, fetchDocuments, fetchStats]);
+
+  // Upload with real progress using XMLHttpRequest
+  const uploadFile = useCallback(
+    (file: File) => {
+      return new Promise<void>((resolve, reject) => {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("workspaceId", currentWorkspaceId || "");
+
+        const xhr = new XMLHttpRequest();
         const fileId = `upload-${Date.now()}-${file.name}`;
         setUploadProgress((prev) => ({ ...prev, [fileId]: 0 }));
 
-        // Simulate upload progress
-        let progress = 0;
-        const interval = setInterval(() => {
-          progress += Math.random() * 20 + 5;
-          if (progress >= 100) {
-            clearInterval(interval);
-            progress = 100;
-            setTimeout(() => {
-              setDocuments((prev) => [
-                {
-                  id: `doc-${Date.now()}`,
-                  name: file.name,
-                  type: file.name.split(".").pop() || "txt",
-                  size: file.size,
-                  status: "pending",
-                  uploadedAt: new Date().toISOString(),
-                  workspaceId: "ws-1",
-                },
-                ...prev,
-              ]);
-              setUploadProgress((prev) => {
-                const next = { ...prev };
-                delete next[fileId];
-                return next;
-              });
-              toast({
-                title: "File uploaded",
-                description: `${file.name} has been uploaded successfully.`,
-              });
-            }, 500);
+        xhr.upload.addEventListener("progress", (e) => {
+          if (e.lengthComputable) {
+            const pct = Math.round((e.loaded / e.total) * 100);
+            setUploadProgress((prev) => ({ ...prev, [fileId]: pct }));
           }
-          setUploadProgress((prev) => ({ ...prev, [fileId]: Math.min(progress, 100) }));
-        }, 300);
-      });
+        });
 
-      setTimeout(() => setIsUploading(false), 2000);
+        xhr.addEventListener("load", () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            setUploadProgress((prev) => {
+              const next = { ...prev };
+              delete next[fileId];
+              return next;
+            });
+            fetchDocuments();
+            fetchStats();
+            toast({
+              title: "File uploaded",
+              description: `${file.name} has been uploaded successfully.`,
+            });
+            resolve();
+          } else {
+            reject(new Error(`Upload failed: ${xhr.status}`));
+          }
+        });
+
+        xhr.addEventListener("error", () => reject(new Error("Upload failed")));
+        xhr.open("POST", "/api/documents");
+        if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+        xhr.send(formData);
+      });
     },
-    [toast]
+    [currentWorkspaceId, token, fetchDocuments, fetchStats, toast]
+  );
+
+  const onDrop = useCallback(
+    async (acceptedFiles: File[]) => {
+      if (!currentWorkspaceId) {
+        toast({ title: "Please select a workspace first", variant: "destructive" });
+        return;
+      }
+      setIsUploading(true);
+      for (const file of acceptedFiles) {
+        try {
+          await uploadFile(file);
+        } catch {
+          toast({
+            title: "Upload failed",
+            description: `Failed to upload ${file.name}.`,
+            variant: "destructive",
+          });
+        }
+      }
+      setIsUploading(false);
+    },
+    [currentWorkspaceId, uploadFile, toast]
   );
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     accept: {
       "application/pdf": [".pdf"],
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-        [".docx"],
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [
-        ".xlsx",
-      ],
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
       "text/plain": [".txt"],
       "text/markdown": [".md"],
     },
     maxSize: 50 * 1024 * 1024,
   });
 
-  const handleDelete = (id: string, name: string) => {
-    setDocuments((prev) => prev.filter((d) => d.id !== id));
-    toast({
-      title: "Document deleted",
-      description: `${name} has been removed.`,
-    });
+  const handleDelete = async (id: string, name: string) => {
+    setDeletingId(id);
+    try {
+      const res = await fetch(`/api/documents/${id}`, {
+        method: "DELETE",
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error("Failed to delete");
+      setDocuments((prev) => prev.filter((d) => d.id !== id));
+      fetchStats();
+      toast({
+        title: "Document deleted",
+        description: `${name} has been removed.`,
+      });
+    } catch {
+      toast({
+        title: "Delete failed",
+        description: `Could not delete ${name}.`,
+        variant: "destructive",
+      });
+    } finally {
+      setDeletingId(null);
+    }
   };
 
-  const handleReindex = (name: string) => {
-    toast({
-      title: "Reindexing started",
-      description: `${name} is being reindexed.`,
-    });
+  const handleReindex = async (id: string, name: string) => {
+    setReindexingId(id);
+    try {
+      const res = await fetch(`/api/documents/${id}/process`, {
+        method: "POST",
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error("Failed to reindex");
+      // Update local status optimistically
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === id ? { ...d, status: "processing" as const } : d))
+      );
+      fetchStats();
+      toast({
+        title: "Reindexing started",
+        description: `${name} is being reindexed.`,
+      });
+    } catch {
+      toast({
+        title: "Reindex failed",
+        description: `Could not reindex ${name}.`,
+        variant: "destructive",
+      });
+    } finally {
+      setReindexingId(null);
+    }
   };
+
+  const filteredDocuments = documents.filter((doc) => {
+    const docName = doc.originalName || doc.filename || "";
+    const matchesSearch = docName.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesStatus = statusFilter === "all" || doc.status === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  // Compute stats from documents if API stats not available
+  const computedStats: DocStats = stats || {
+    totalDocuments: documents.length,
+    indexedDocuments: documents.filter((d) => d.status === "indexed").length,
+    processingDocuments: documents.filter((d) => d.status === "processing" || d.status === "pending").length,
+    errorDocuments: documents.filter((d) => d.status === "error").length,
+  };
+
+  const statsCards = [
+    { label: "Total Documents", value: computedStats.totalDocuments, icon: FileText, change: `${documents.length} files` },
+    { label: "Indexed", value: computedStats.indexedDocuments, icon: CheckCircle, change: computedStats.totalDocuments > 0 ? `${Math.round((computedStats.indexedDocuments / computedStats.totalDocuments) * 100)}% success rate` : "No files" },
+    { label: "Processing", value: computedStats.processingDocuments, icon: Loader2, change: computedStats.processingDocuments > 0 ? "Processing..." : "Idle" },
+    { label: "Errors", value: computedStats.errorDocuments, icon: AlertCircle, change: computedStats.errorDocuments > 0 ? "Need attention" : "All good" },
+  ];
+
+  if (!currentWorkspaceId) {
+    return (
+      <div className="h-full overflow-y-auto">
+        <div className="max-w-7xl mx-auto p-4 md:p-6">
+          <div className="flex flex-col items-center justify-center py-20">
+            <div className="flex items-center justify-center w-16 h-16 rounded-2xl bg-muted mb-4">
+              <Inbox className="h-8 w-8 text-muted-foreground" />
+            </div>
+            <h3 className="text-lg font-semibold mb-1">No Workspace Selected</h3>
+            <p className="text-sm text-muted-foreground text-center max-w-sm">
+              Please select a workspace from the sidebar to view and manage documents.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <div className="h-full overflow-y-auto">
+        <div className="max-w-7xl mx-auto p-4 md:p-6 space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Card key={i} className="border-0 shadow-sm">
+                <CardContent className="p-4">
+                  <Skeleton className="h-4 w-24 mb-2" />
+                  <Skeleton className="h-8 w-16 mb-2" />
+                  <Skeleton className="h-3 w-32" />
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+          <Skeleton className="h-40 rounded-2xl" />
+          <Skeleton className="h-10 rounded-lg" />
+          <Skeleton className="h-64 rounded-xl" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="max-w-7xl mx-auto p-4 md:p-6 space-y-6">
         {/* Stats Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {stats.map((stat, index) => {
+          {statsCards.map((stat, index) => {
             const Icon = stat.icon;
             return (
               <motion.div
@@ -424,80 +561,99 @@ export function DocumentsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredDocuments.map((doc, index) => (
-                    <motion.tr
-                      key={doc.id}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ delay: index * 0.05 }}
-                      className="border-b hover:bg-muted/30 transition-colors cursor-pointer"
-                    >
-                      <TableCell className="py-3">
-                        <div className="flex items-center gap-3">
-                          {getFileIcon(doc.type)}
-                          <span className="text-sm font-medium truncate max-w-[200px]">
-                            {doc.name}
-                          </span>
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-3 hidden md:table-cell">
-                        <Badge variant="secondary" className="text-[10px] uppercase font-mono">
-                          {doc.type}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="py-3 text-sm text-muted-foreground hidden sm:table-cell">
-                        {formatFileSize(doc.size)}
-                      </TableCell>
-                      <TableCell className="py-3">
-                        {getStatusBadge(doc.status)}
-                      </TableCell>
-                      <TableCell className="py-3 text-sm text-muted-foreground hidden lg:table-cell">
-                        {formatDate(doc.uploadedAt)}
-                      </TableCell>
-                      <TableCell className="py-3">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8"
-                            >
-                              <MoreHorizontal className="h-4 w-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem className="text-sm">
-                              <Eye className="mr-2 h-4 w-4" />
-                              View
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              className="text-sm"
-                              onClick={() => handleReindex(doc.name)}
-                            >
-                              <RefreshCw className="mr-2 h-4 w-4" />
-                              Reindex
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              className="text-sm text-destructive focus:text-destructive"
-                              onClick={() => handleDelete(doc.id, doc.name)}
-                            >
-                              <Trash2 className="mr-2 h-4 w-4" />
-                              Delete
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </TableCell>
-                    </motion.tr>
-                  ))}
+                  {filteredDocuments.map((doc, index) => {
+                    const docName = doc.originalName || doc.filename || "Unknown";
+                    const ext = getFileExtension(doc.mimeType);
+                    return (
+                      <motion.tr
+                        key={doc.id}
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ delay: index * 0.05 }}
+                        className="border-b hover:bg-muted/30 transition-colors cursor-pointer"
+                      >
+                        <TableCell className="py-3">
+                          <div className="flex items-center gap-3">
+                            {getFileIcon(doc.mimeType)}
+                            <div className="flex flex-col">
+                              <span className="text-sm font-medium truncate max-w-[200px]">
+                                {docName}
+                              </span>
+                              {doc.errorMessage && (
+                                <span className="text-[11px] text-red-500 truncate max-w-[200px]">
+                                  {doc.errorMessage}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-3 hidden md:table-cell">
+                          <Badge variant="secondary" className="text-[10px] uppercase font-mono">
+                            {ext}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="py-3 text-sm text-muted-foreground hidden sm:table-cell">
+                          {formatFileSize(doc.size)}
+                        </TableCell>
+                        <TableCell className="py-3">
+                          {getStatusBadge(doc.status)}
+                        </TableCell>
+                        <TableCell className="py-3 text-sm text-muted-foreground hidden lg:table-cell">
+                          {formatDate(doc.createdAt)}
+                        </TableCell>
+                        <TableCell className="py-3">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8"
+                                disabled={deletingId === doc.id || reindexingId === doc.id}
+                              >
+                                {deletingId === doc.id || reindexingId === doc.id ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <MoreHorizontal className="h-4 w-4" />
+                                )}
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem className="text-sm">
+                                <Eye className="mr-2 h-4 w-4" />
+                                View
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                className="text-sm"
+                                onClick={() => handleReindex(doc.id, docName)}
+                                disabled={doc.status === "processing"}
+                              >
+                                <RefreshCw className="mr-2 h-4 w-4" />
+                                Reindex
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                className="text-sm text-destructive focus:text-destructive"
+                                onClick={() => handleDelete(doc.id, docName)}
+                              >
+                                <Trash2 className="mr-2 h-4 w-4" />
+                                Delete
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </TableCell>
+                      </motion.tr>
+                    );
+                  })}
                 </TableBody>
               </Table>
             </div>
 
-            {filteredDocuments.length === 0 && (
+            {!isLoading && filteredDocuments.length === 0 && (
               <div className="text-center py-12">
                 <FileText className="h-10 w-10 mx-auto text-muted-foreground/30 mb-3" />
                 <p className="text-sm text-muted-foreground">
-                  No documents found
+                  {searchQuery || statusFilter !== "all"
+                    ? "No documents match your search"
+                    : "No documents yet. Upload some files to get started."}
                 </p>
               </div>
             )}

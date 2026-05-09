@@ -21,6 +21,19 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'workspaceId is required' }, { status: 400 });
     }
 
+    // Check workspace membership
+    const workspace = await db.workspace.findUnique({
+      where: { id: workspaceId },
+      include: { members: { where: { userId: user.id } } },
+    });
+    if (!workspace) {
+      return NextResponse.json({ success: false, error: 'Workspace not found' }, { status: 404 });
+    }
+    // Admin can access any workspace, otherwise must be member
+    if (user.role !== 'admin' && workspace.members.length === 0) {
+      return NextResponse.json({ success: false, error: 'Access denied to this workspace' }, { status: 403 });
+    }
+
     const documents = await db.document.findMany({
       where: { workspaceId },
       orderBy: { createdAt: 'desc' },
@@ -60,13 +73,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'workspaceId is required' }, { status: 400 });
     }
 
-    // Validate workspace exists
+    // Check workspace membership
     const workspace = await db.workspace.findUnique({
       where: { id: workspaceId },
+      include: { members: { where: { userId: user.id } } },
     });
-
     if (!workspace) {
       return NextResponse.json({ success: false, error: 'Workspace not found' }, { status: 404 });
+    }
+    if (user.role !== 'admin' && workspace.members.length === 0) {
+      return NextResponse.json({ success: false, error: 'Access denied to this workspace' }, { status: 403 });
     }
 
     // Validate file

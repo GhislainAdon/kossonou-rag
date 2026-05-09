@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthUser } from '@/lib/auth';
 import { db } from '@/lib/db';
+import { createConversationSchema } from '@/lib/validations';
 
 export async function GET(request: NextRequest) {
   try {
@@ -13,10 +14,8 @@ export async function GET(request: NextRequest) {
       where: { userId: user.id },
       orderBy: { updatedAt: 'desc' },
       include: {
-        messages: {
-          orderBy: { createdAt: 'asc' },
-          take: 1,
-          select: { content: true },
+        _count: {
+          select: { messages: true },
         },
         workspace: {
           select: { id: true, name: true },
@@ -24,9 +23,21 @@ export async function GET(request: NextRequest) {
       },
     });
 
+    // Transform to include messageCount
+    const transformed = conversations.map(c => ({
+      id: c.id,
+      title: c.title,
+      userId: c.userId,
+      workspaceId: c.workspaceId,
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      messageCount: c._count.messages,
+      workspace: c.workspace,
+    }));
+
     return NextResponse.json({
       success: true,
-      data: conversations,
+      data: transformed,
     });
   } catch (error) {
     console.error('List conversations error:', error);
@@ -42,7 +53,17 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { title, workspaceId } = body;
+
+    // Validate with Zod
+    const parsed = createConversationSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
+    }
+
+    const { title, workspaceId } = parsed.data;
 
     const conversation = await db.conversation.create({
       data: {

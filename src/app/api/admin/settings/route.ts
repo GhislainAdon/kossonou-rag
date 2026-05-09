@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthUser } from '@/lib/auth';
 import { db } from '@/lib/db';
+import { updateSettingsSchema } from '@/lib/validations';
 
 export async function GET(request: NextRequest) {
   try {
@@ -45,11 +46,17 @@ export async function PUT(request: NextRequest) {
     }
 
     const body = await request.json();
-    const settings: Record<string, string> = body.settings;
 
-    if (!settings || typeof settings !== 'object') {
-      return NextResponse.json({ success: false, error: 'Settings object is required' }, { status: 400 });
+    // Validate with Zod
+    const parsed = updateSettingsSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { success: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
     }
+
+    const settings = parsed.data.settings;
 
     // Upsert all settings
     const results = [];
